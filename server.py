@@ -1,57 +1,137 @@
 import hmac
 import os
+
 import requests
 from flask import Flask, jsonify, request
 
-app = Flask(__name__)
+
+app = Flask(name)
+
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
 CHAT_ID = os.environ.get("CHAT_ID", "").strip()
 RELAY_SECRET = os.environ.get("RELAY_SECRET", "").strip()
-app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024
+
 
 @app.get("/")
 def index():
-    return jsonify({"ok": True, "service": "telegram-screenshot-relay"})
+    return jsonify({
+        "ok": True,
+        "service": "telegram-screenshot-relay"
+    })
+
 
 @app.get("/health")
 def health():
-    missing = [name for name, value in {
-        "BOT_TOKEN": BOT_TOKEN,
-        "CHAT_ID": CHAT_ID,
-        "RELAY_SECRET": RELAY_SECRET,
-    }.items() if not value]
+    missing = []
+
+    if not BOT_TOKEN:
+        missing.append("BOT_TOKEN")
+
+    if not CHAT_ID:
+        missing.append("CHAT_ID")
+
+    if not RELAY_SECRET:
+        missing.append("RELAY_SECRET")
+
     if missing:
-        return jsonify({"ok": False, "missing": missing}), 500
-    return jsonify({"ok": True})
+        return jsonify({
+            "ok": False,
+            "missing": missing
+        }), 500
+
+    return jsonify({
+        "ok": True
+    })
+
 
 @app.post("/upload")
 def upload():
-    supplied = request.headers.get("X-Relay-Secret", "")
-    if not hmac.compare_digest(supplied, RELAY_SECRET):
-        return jsonify({"ok": False, "error": "unauthorized"}), 401
-
-    image = request.files.get("image")
-    if image is None:
-        return jsonify({"ok": False, "error": "image_field_missing"}), 400
-
     try:
-        r = requests.post(
-            f"https://api.telegram.org/bot{BOT_TOKEN}/sendPhoto",
-            data={"chat_id": CHAT_ID},
-            files={"photo": (image.filename or "screenshot.png",
-                             image.stream,
-                             image.mimetype or "image/png")},
-            timeout=60,
+        supplied_secret = request.headers.get(
+            "X-Relay-Secret",
+            ""
         )
-        try:
-            payload = r.json()
-        except ValueError:
-            payload = {"ok": False, "error": "telegram_non_json"}
-        return jsonify(payload), r.status_code
-    except requests.RequestException as exc:
-        return jsonify({"ok": False, "error": "telegram_request_failed",
-                        "details": str(exc)}), 502
 
-@app.errorhandler(413)
-def too_large(_):
-    return jsonify({"ok": False, "error": "file_too_large"}), 413
+        if not hmac.compare_digest(
+            supplied_secret,
+            RELAY_SECRET
+        ):
+            return jsonify({
+                "ok": False,
+                "error": "unauthorized"
+            }), 401
+
+        image = request.files.get("image")
+
+        if image is None:
+            return jsonify({
+                "ok": False,
+                "error": "image_missing"
+            }), 400
+
+        image_data = image.read()
+
+        if not image_data:
+            return jsonify({
+                "ok": False,
+                "error": "empty_image"
+            }), 400
+
+        telegram_response = requests.post(
+            f"https://api.telegram.org/bot{BOT_TOKEN}/sendPhoto",
+            data={
+                "chat_id": CHAT_ID
+            },
+            files={
+                "photo": (
+                    "screenshot.png",
+                    image_data,
+                    "image/png"
+                )
+            },
+            timeout=60
+        )
+
+        try:
+            result = telegram_response.json()
+
+        except ValueError:
+            result = {
+                "ok": False,
+                "error": "telegram_non_json",
+                "telegram_status":
+                    telegram_response.status_code,
+                "telegram_response":
+                    telegram_response.text[:1000]
+            }
+
+        return (
+            jsonify(result),
+            telegram_response.status_code
+        )
+
+    except requests.RequestException as error:
+        print(
+            f"TELEGRAM REQUEST ERROR: "
+            f"{type(error).name}: {error}",
+            flush=True
+        )
+
+        return jsonify({
+            "ok": False,
+            "error": type(error).name,
+            "details": str(error)
+        }), 502
+
+    except Exception as error:
+        print(
+            f"UPLOAD ERROR: "
+            f"{type(error).name}: {error}",
+            flush=True
+        )
+
+        return jsonify({
+            "ok": False,
+            "error": type(error).name,
+            "details": str(error)
+        }), 500
