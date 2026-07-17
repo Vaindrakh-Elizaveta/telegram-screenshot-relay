@@ -5,7 +5,7 @@ import requests
 from flask import Flask, jsonify, request
 
 
-app = Flask(name)
+app = Flask(__name__)
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
 CHAT_ID = os.environ.get("CHAT_ID", "").strip()
